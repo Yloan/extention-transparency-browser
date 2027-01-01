@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
-// @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.8.1
+// @description  Affiche l'image, le GIF ou la vidéo de ton choix, flouté, derrière les sites web. Réglages : bouton en bas à gauche de la page.
+// @version      2.0.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -34,17 +34,10 @@
     } catch { return fallback; }
   };
 
-  const loadAll = () => Promise.all([load('reglages', {}), load('fond', ''), load('sites-off', [])]);
-  let [settings, wallpaperUrl, disabledSites] = await loadAll();
+  const loadAll = () => Promise.all([load('reglages', {}), load('fond', ''), load('animation', null), load('sites-off', [])]);
+  let [settings, wallpaperUrl, animation, disabledSites] = await loadAll();
   settings = { ...DEFAULTS, ...settings };
 
-  // L'app AnimatedBG fournit son fond actuel par un second script, « Fond AnimatedBG ».
-  // Les deux partagent le même contexte isolé, que les sites ne peuvent pas lire.
-  const appWallpaper = globalThis.safariTranslucideFond || '';
-  if (appWallpaper && appWallpaper !== wallpaperUrl) {
-    wallpaperUrl = appWallpaper;
-    GM.setValue('fond', appWallpaper); // les onglets déjà ouverts le reprennent quand on y revient
-  }
   let active = false;
 
   /* ---------- Couleurs ---------- */
@@ -93,9 +86,9 @@
   const veil = document.createElement('div');
   for (const el of [canvas, veil]) {
     el.setAttribute('aria-hidden', 'true');
-    el.style.cssText = 'all:initial;position:fixed;left:0;top:0;pointer-events:none;z-index:-2147483648;';
+    el.style.cssText = 'all:initial;position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-2147483648;';
   }
-  veil.style.setProperty('inset', '0');
+  canvas.style.setProperty('object-fit', 'cover'); // remplit la page sans déformer
   veil.style.setProperty('z-index', '-2147483647');
 
   let source = null; // ImageBitmap, ou null pour le dégradé par défaut
@@ -106,11 +99,6 @@
       const bytes = Uint8Array.from(atob(dataUrl.split(',')[1]), (c) => c.charCodeAt(0));
       return await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
     } catch { return null; }
-  };
-
-  const drawCover = (context, image, w, h) => {
-    const k = Math.max(w / image.width, h / image.height);
-    context.drawImage(image, (w - image.width * k) / 2, (h - image.height * k) / 2, image.width * k, image.height * k);
   };
 
   const drawDefault = (w, h) => {
@@ -155,44 +143,58 @@
 
   const paintWallpaper = () => {
     const w = settings.flou < 15 ? 960 : 320; // flouté, un petit format suffit
-    const h = Math.max(1, Math.round((w * screen.height) / screen.width));
+    const h = Math.max(1, Math.round(source ? (w * source.height) / source.width : (w * 10) / 16));
     canvas.width = w;
     canvas.height = h;
-    if (source) drawCover(ctx, source, w, h);
+    if (source) ctx.drawImage(source, 0, 0, w, h);
     else drawDefault(w, h);
     const radius = Math.round((settings.flou / 7) * (w / 320));
     if (radius > 0) blur(ctx, w, h, radius);
-    followWindow();
     frames = [];
-    lastDraw = 0;
-    if (canAnimate() && !frameRequest) frameRequest = requestAnimationFrame(animate);
+    startAnimation();
   };
 
   // Animation : quelques petites images du fond, floutées une seule fois puis fondues entre elles.
-  const ANIMATION_WIDTH = 160;
-  const appAnimation = globalThis.safariTranslucideAnimation || null;
-  // Moment où le fond du bureau s'est arrêté (pause, batterie), ou null s'il bouge.
-  const appPause = globalThis.safariTranslucidePause ?? null;
+  // Elles sont rangées dans une seule grande image, la « planche » :
+  // animation = { columns, count, width, height, duration, src }.
+  const ANIMATION_SIZE = 192;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let sheet = null;
   let frames = [];
   let frameRequest = 0;
   let lastDraw = 0;
 
-  const canAnimate = () => active && sheet && settings.animer && wallpaperUrl === appWallpaper && !reducedMotion.matches;
+  const canAnimate = () => active && sheet && settings.animer && !reducedMotion.matches;
+  const startAnimation = () => {
+    lastDraw = 0;
+    if (canAnimate() && !frameRequest) frameRequest = requestAnimationFrame(animate);
+  };
+
+  // La planche prend de la mémoire : seuls les onglets affichés la gardent.
+  const updateSheet = async () => {
+    const wanted = !document.hidden && settings.animer ? animation : null;
+    if (sheet?.from === wanted?.src) return;
+    sheet?.image.close();
+    sheet = null;
+    frames = [];
+    if (!wanted) return;
+    const image = await decodeWallpaper(wanted.src);
+    if (!image) return;
+    if (wanted !== animation || document.hidden || sheet) { image.close(); return; } // changé entre-temps
+    sheet = { image, from: wanted.src, ...wanted };
+    startAnimation();
+  };
 
   const getFrame = (index) => {
     if (frames[index]) return frames[index];
-    const { columns, width, height } = appAnimation;
+    const { image, columns, width, height } = sheet;
     const frame = document.createElement('canvas');
-    frame.width = ANIMATION_WIDTH;
-    frame.height = Math.max(1, Math.round((ANIMATION_WIDTH * screen.height) / screen.width));
+    frame.width = width;
+    frame.height = height;
     const context = frame.getContext('2d', { willReadFrequently: true });
-    const k = Math.max(frame.width / width, frame.height / height);
-    context.drawImage(sheet, (index % columns) * width, Math.floor(index / columns) * height, width, height,
-      (frame.width - width * k) / 2, (frame.height - height * k) / 2, width * k, height * k);
-    const radius = Math.round(settings.flou / 14);
-    if (radius > 0) blur(context, frame.width, frame.height, radius);
+    context.drawImage(image, (index % columns) * width, Math.floor(index / columns) * height, width, height, 0, 0, width, height);
+    const radius = Math.round(settings.flou / 12);
+    if (radius > 0) blur(context, width, height, radius);
     return (frames[index] = frame);
   };
 
@@ -200,139 +202,23 @@
   const animate = (now) => {
     frameRequest = 0;
     if (!canAnimate()) return;
-    if (appPause === null) frameRequest = requestAnimationFrame(animate);
-    if (lastDraw && now - lastDraw < 30) return; // 30 images par seconde, comme le bureau
+    frameRequest = requestAnimationFrame(animate);
+    if (lastDraw && now - lastDraw < 30) return; // 30 images par seconde
     lastDraw = now;
-    // L'heure du Mac sert de repère, comme dans AnimatedBG : le bureau et tous les onglets
-    // montrent le même moment de la boucle.
-    const { count } = appAnimation;
-    const duration = appAnimation.duration ?? count / appAnimation.fps;
-    const position = (((appPause ?? Date.now() / 1000) % duration) / duration) * count;
+    const { count, duration } = sheet;
+    const position = (((Date.now() / 1000) % duration) / duration) * count;
     const index = Math.min(Math.floor(position), count - 1);
     const current = getFrame(index);
-    if (canvas.width !== current.width) { canvas.width = current.width; canvas.height = current.height; }
+    if (canvas.width !== current.width || canvas.height !== current.height) {
+      canvas.width = current.width;
+      canvas.height = current.height;
+    }
     ctx.globalAlpha = 1;
     ctx.drawImage(current, 0, 0);
     ctx.globalAlpha = position - index;
     ctx.drawImage(getFrame((index + 1) % count), 0, 0);
     ctx.globalAlpha = 1;
   };
-
-  // Le canvas a la taille de l'écran et se décale à l'inverse de la fenêtre : on voit donc
-  // exactement la partie du fond d'écran cachée par la page.
-  const ZOOMS = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]; // zooms de Safari
-  const snapZoom = (value, fallback) => ZOOMS.find((z) => Math.abs(value / z - 1) < 0.02) ?? fallback;
-  const windowSizes = () => [outerWidth, outerHeight, innerWidth, innerHeight].join();
-
-  // Place de la page dans la fenêtre : { zoom, x, y }. D'abord estimée d'après les tailles, puis
-  // mesurée avec la souris, seule façon de connaître la barre latérale et la barre d'outils.
-  let layout = null;
-  const estimateLayout = () => {
-    const zoom = snapZoom(outerWidth / innerWidth, 1);
-    const gap = outerWidth - innerWidth * zoom;
-    return {
-      sizes: windowSizes(), zoom, first: null,
-      x: gap > 40 ? gap : 0, // barre latérale, à gauche
-      y: Math.max(0, outerHeight - innerHeight * zoom),
-    };
-  };
-  const measureLayout = (event) => {
-    if (!event.isTrusted || (window.visualViewport?.scale ?? 1) !== 1) return;
-    // Pendant un déplacement, screenX est en retard sur la souris : la mesure serait fausse.
-    if (performance.now() - draggedAt < 400) return;
-    if (layout?.sizes !== windowSizes()) layout = estimateLayout();
-    const point = { x: event.screenX - screenX, y: event.screenY - screenY, clientX: event.clientX, clientY: event.clientY };
-    layout.first ??= point;
-    const distance = point.clientX - layout.first.clientX;
-    if (Math.abs(distance) > 200) {
-      const measured = (point.x - layout.first.x) / distance;
-      if (measured > 0.3 && measured < 4) layout.zoom = snapZoom(measured, measured);
-    }
-    const x = point.x - point.clientX * layout.zoom;
-    const y = point.y - point.clientY * layout.zoom;
-    if (Math.abs(x - layout.x) > 1.5 || Math.abs(y - layout.y) > 1.5) {
-      layout.x = x;
-      layout.y = y;
-      followWindow();
-    }
-  };
-
-  // Pendant un déplacement, macOS ne donne la position de la fenêtre qu'une dizaine de fois par
-  // seconde. Entre deux positions, on prolonge le mouvement et on glisse vers la suivante, au lieu
-  // de sauter. Durées en millisecondes.
-  const LEAD = 33; // avance qui compense le retard du glissement
-  const MAX_LEAD = 133;
-  const NEWS_TIMEOUT = 165; // sans nouvelle position après ce délai, la fenêtre est arrêtée
-  const GLIDE = 42;
-  // Safari livre parfois une vieille position puis la bonne quelques millisecondes après. La vitesse
-  // se calcule donc sur au moins 80 ms, sinon ce rattrapage passerait pour un mouvement très rapide.
-  const MIN_SPAN = 80;
-  const MAX_SPAN = 270;
-  const TRUST = 0.7; // part du mouvement prévu que l'on suit
-  let known = []; // positions reçues récemment : { x, y, at }
-  let target = null; // dernière position connue : { x, y, vx, vy, at, sizes }
-  let shown = null; // position affichée
-  let lastPosition = '';
-  let movedAt = 0;
-  let draggedAt = -Infinity; // dernier déplacement, sans compter les redimensionnements
-
-  const readWindow = (now) => {
-    const local = (pos, size, origin) => (pos >= 0 && pos < size ? pos : pos - (origin || 0));
-    const x = local(screenX, screen.width, screen.availLeft);
-    const y = local(screenY, screen.height, screen.availTop);
-    if (target && target.x === x && target.y === y && target.sizes === layout.sizes) return;
-    // Premier affichage ou fenêtre redimensionnée : on se place tout de suite, sans glisser.
-    const placed = target?.sizes !== layout.sizes;
-    if (placed) { shown = null; known = []; }
-    known = known.filter((p) => now - p.at < MAX_SPAN);
-    const from = known.findLast((p) => now - p.at >= MIN_SPAN) ?? known[0];
-    const span = from ? Math.max(now - from.at, MIN_SPAN) : 1;
-    target = {
-      x, y, at: placed ? -Infinity : now, sizes: layout.sizes,
-      vx: from ? ((x - from.x) / span) * TRUST : 0,
-      vy: from ? ((y - from.y) / span) * TRUST : 0,
-    };
-    if (!placed) { known.push({ x, y, at: now }); draggedAt = now; }
-    movedAt = now;
-  };
-
-  const followWindow = () => {
-    const now = performance.now();
-    if (layout?.sizes !== windowSizes()) layout = estimateLayout();
-    readWindow(now);
-    const age = now - target.at;
-    const lead = age < NEWS_TIMEOUT ? Math.min(age + LEAD, MAX_LEAD) : 0;
-    // Le fond s'arrête aux bords de l'écran : au-delà il n'y a plus d'image, on verrait du vide.
-    const keep = (aim, real, inset, page, size) => {
-      const most = size - page * layout.zoom - inset;
-      return Math.min(Math.max(aim, Math.min(-inset, real)), Math.max(most, real));
-    };
-    const aimX = keep(target.x + target.vx * lead, target.x, layout.x, innerWidth, screen.width);
-    const aimY = keep(target.y + target.vy * lead, target.y, layout.y, innerHeight, screen.height);
-    const share = shown ? 1 - Math.exp(-(now - shown.at) / GLIDE) : 1;
-    shown = {
-      x: shown ? shown.x + (aimX - shown.x) * share : aimX,
-      y: shown ? shown.y + (aimY - shown.y) * share : aimY,
-      at: now,
-    };
-    if (!lead && Math.hypot(aimX - shown.x, aimY - shown.y) < 0.5) { shown.x = aimX; shown.y = aimY; }
-    const px = (v) => `${Math.round((v / layout.zoom) * 100) / 100}px`;
-    const position = [px(screen.width), px(screen.height), `translate(${px(-shown.x - layout.x)}, ${px(-shown.y - layout.y)})`];
-    if (position.join() === lastPosition) return;
-    lastPosition = position.join();
-    canvas.style.setProperty('width', position[0]);
-    canvas.style.setProperty('height', position[1]);
-    canvas.style.setProperty('transform', position[2]);
-  };
-  // Aucun événement ne signale un déplacement : on vérifie 10 fois par seconde, et à chaque
-  // image tant que la fenêtre bouge.
-  let following = false;
-  const followClosely = () => {
-    followWindow();
-    following = active && performance.now() - movedAt < 600;
-    if (following) requestAnimationFrame(followClosely);
-  };
-  setInterval(() => { if (active && !document.hidden && !following) followClosely(); }, 100);
 
   /* ---------- Rendre la page translucide ---------- */
 
@@ -502,13 +388,12 @@
   const onThemeChange = () => scheduleFull();
   const onLoad = () => scheduleFull(0);
   const onClick = () => scheduleFull(400); // menus et onglets ouverts au clic, sans nouvel élément
-  const onResize = () => { followWindow(); scheduleFull(300); };
+  const onResize = () => scheduleFull(300);
 
   const start = () => {
     if (active) return;
     active = true;
     paintWallpaper();
-    followWindow();
     contentObserver.observe(root, { childList: true, subtree: true });
     const attributeFilter = ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode', 'dark', 'theme'];
     themeObserver.observe(root, { attributes: true, attributeFilter });
@@ -544,16 +429,216 @@
     return Object.assign(el, props);
   };
 
-  const importWallpaper = async (file) => {
-    const image = await createImageBitmap(file);
-    const k = Math.min(1, WALLPAPER_WIDTH / image.width);
+  const shrink = (image, width, height, limit) => {
+    const k = Math.min(1, limit / width);
     const small = document.createElement('canvas');
-    small.width = Math.max(1, Math.round(image.width * k));
-    small.height = Math.max(1, Math.round(image.height * k));
+    small.width = Math.max(1, Math.round(width * k));
+    small.height = Math.max(1, Math.round(height * k));
     small.getContext('2d').drawImage(image, 0, 0, small.width, small.height);
-    wallpaperUrl = small.toDataURL('image/jpeg', 0.85);
+    return small.toDataURL('image/jpeg', 0.85);
+  };
+
+  const MAX_SECONDS = 30; // au-delà, seul le début est gardé
+  const FRAMES_PER_SECOND = 8; // les images sont fondues entre elles, donc 8 suffisent
+
+  // `show(t)` renvoie de quoi dessiner l'image du fond à la seconde t ; les t vont en croissant.
+  const makeAnimation = async ({ width, height, duration, show }, onProgress) => {
+    const length = Math.min(duration, MAX_SECONDS);
+    const count = Math.max(2, Math.round(length * FRAMES_PER_SECOND));
+    const k = ANIMATION_SIZE / Math.max(width, height);
+    const w = Math.max(1, Math.round(width * k));
+    const h = Math.max(1, Math.round(height * k));
+    const columns = 8;
+    const board = document.createElement('canvas');
+    board.width = columns * w;
+    board.height = Math.ceil(count / columns) * h;
+    const context = board.getContext('2d');
+    let poster = '';
+    for (let i = 0; i < count; i++) {
+      const image = await show((i * length) / count);
+      poster ||= shrink(image, width, height, WALLPAPER_WIDTH);
+      context.drawImage(image, (i % columns) * w, Math.floor(i / columns) * h, w, h);
+      onProgress(Math.round(((i + 1) / count) * 100));
+    }
+    return { poster, animation: { columns, count, width: w, height: h, duration: length, src: board.toDataURL('image/jpeg', 0.7) } };
+  };
+
+  const within = (ms, start) => new Promise((resolve, reject) => {
+    setTimeout(reject, ms, new Error('trop long'));
+    start(resolve, reject);
+  });
+
+  const openVideo = async (file, holder) => {
+    const url = URL.createObjectURL(file);
+    const video = make('video', 'width:100%;border-radius:8px;', { muted: true, playsInline: true, preload: 'auto' });
+    const close = () => { video.remove(); video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); };
+    try {
+      // Safari ne décode que les vidéos présentes dans la page : elle sert aussi d'aperçu.
+      holder.append(video);
+      await within(15000, (resolve, reject) => {
+        video.onloadeddata = resolve;
+        video.onerror = reject;
+        video.src = url;
+        video.load();
+      });
+      if (!Number.isFinite(video.duration) || !video.videoWidth) throw new Error('durée inconnue');
+      // Une courte lecture force Safari à afficher les images demandées ensuite.
+      await video.play().catch(() => {});
+      video.pause();
+    } catch (error) { close(); throw error; }
+    const show = (time) => within(10000, (resolve, reject) => {
+      video.onerror = reject;
+      video.onseeked = () => {
+        // L'image est prête quand elle est affichée, parfois un peu après « seeked ».
+        const ready = () => resolve(video);
+        video.requestVideoFrameCallback?.(ready);
+        setTimeout(ready, 60);
+      };
+      // Un écart minuscule : se placer là où l'on est déjà n'envoie pas toujours « seeked ».
+      video.currentTime = Math.min(time + 0.001, video.duration);
+    });
+    return { width: video.videoWidth, height: video.videoHeight, duration: video.duration, show, close };
+  };
+
+  // Lecteur de GIF : Safari ne donne pas accès aux images d'un GIF animé.
+  const openGif = (bytes) => {
+    const word = (i) => bytes[i] | (bytes[i + 1] << 8);
+    const width = word(6);
+    const height = word(8);
+    const table = (at, flags) => bytes.subarray(at, at + 3 * (2 << (flags & 7)));
+    let at = 13;
+    let globalTable = null;
+    if (bytes[10] & 0x80) { globalTable = table(at, bytes[10]); at += globalTable.length; }
+    const skipBlocks = (i) => { while (bytes[i]) i += bytes[i] + 1; return i + 1; };
+    const images = [];
+    let control = { delay: 0.1, disposal: 0, transparent: -1 };
+    let duration = 0;
+    while (at < bytes.length && bytes[at] !== 0x3b) {
+      if (bytes[at] === 0x21) {
+        if (bytes[at + 1] === 0xf9) {
+          const flags = bytes[at + 3];
+          const delay = word(at + 4);
+          // Comme les navigateurs : un délai quasi nul vaut 1/10 de seconde.
+          control = { delay: delay < 2 ? 0.1 : delay / 100, disposal: (flags >> 2) & 7, transparent: flags & 1 ? bytes[at + 6] : -1 };
+        }
+        at = skipBlocks(at + 2);
+      } else if (bytes[at] === 0x2c) {
+        const flags = bytes[at + 9];
+        const image = { ...control, x: word(at + 1), y: word(at + 3), w: word(at + 5), h: word(at + 7), interlaced: flags & 0x40, colors: globalTable };
+        at += 10;
+        if (flags & 0x80) { image.colors = table(at, flags); at += image.colors.length; }
+        image.data = at;
+        at = skipBlocks(at + 1);
+        duration += image.delay;
+        image.end = duration;
+        images.push(image);
+        control = { delay: 0.1, disposal: 0, transparent: -1 };
+      } else break; // fin abîmée : on garde ce qui a été lu
+    }
+
+    // Décompression LZW : renvoie un numéro de couleur par pixel.
+    const unpack = ({ data, w, h }) => {
+      const out = new Uint8Array(w * h);
+      const minimum = bytes[data];
+      const clear = 1 << minimum;
+      const prefix = new Uint16Array(4096);
+      const suffix = new Uint8Array(4096);
+      const stack = new Uint8Array(4097);
+      for (let i = 0; i < clear; i++) suffix[i] = i;
+      let size = minimum + 1;
+      let next = clear + 2;
+      let previous = -1;
+      let first = 0;
+      let bits = 0;
+      let held = 0;
+      let filled = 0;
+      for (let i = data + 1; bytes[i]; i += bytes[i] + 1) {
+        for (let j = i + 1; j <= i + bytes[i]; j++) {
+          bits |= bytes[j] << held;
+          held += 8;
+          while (held >= size) {
+            const code = bits & ((1 << size) - 1);
+            bits >>>= size;
+            held -= size;
+            if (code === clear) { size = minimum + 1; next = clear + 2; previous = -1; continue; }
+            if (code === clear + 1 || filled >= out.length) return out;
+            if (previous < 0 ? code >= clear : code > next) return out; // données abîmées
+            let depth = 0;
+            let current = code;
+            if (previous >= 0 && code === next) { stack[depth++] = first; current = previous; }
+            while (current >= clear) { stack[depth++] = suffix[current]; current = prefix[current]; }
+            first = suffix[current];
+            stack[depth++] = first;
+            while (depth) out[filled++] = stack[--depth];
+            if (previous >= 0 && next < 4096) {
+              prefix[next] = previous;
+              suffix[next++] = first;
+              if (next === 1 << size && size < 12) size++;
+            }
+            previous = code;
+          }
+        }
+      }
+      return out;
+    };
+
+    const screenCanvas = document.createElement('canvas');
+    screenCanvas.width = width;
+    screenCanvas.height = height;
+    const context = screenCanvas.getContext('2d', { willReadFrequently: true });
+    let drawn = -1;
+    let cleanUp = () => {};
+    const draw = (image) => {
+      cleanUp();
+      const { x, y, w, h, disposal } = image;
+      const area = context.getImageData(x, y, w, h);
+      const before = disposal === 3 ? context.getImageData(x, y, w, h) : null;
+      cleanUp = disposal === 2 ? () => context.clearRect(x, y, w, h) : before ? () => context.putImageData(before, x, y) : () => {};
+      const indexes = unpack(image);
+      const rows = [];
+      if (image.interlaced) for (const [from, step] of [[0, 8], [4, 8], [2, 4], [1, 2]]) for (let row = from; row < h; row += step) rows.push(row);
+      for (let line = 0; line < h; line++) {
+        const row = rows[line] ?? line;
+        for (let column = 0; column < w; column++) {
+          const index = indexes[line * w + column];
+          if (index === image.transparent) continue;
+          const to = (row * w + column) * 4;
+          area.data[to] = image.colors[index * 3];
+          area.data[to + 1] = image.colors[index * 3 + 1];
+          area.data[to + 2] = image.colors[index * 3 + 2];
+          area.data[to + 3] = 255;
+        }
+      }
+      context.putImageData(area, x, y);
+    };
+    const show = async (time) => {
+      await new Promise((resolve) => setTimeout(resolve)); // laisse la page respirer
+      while (drawn < images.length - 1 && (drawn < 0 || images[drawn].end <= time)) draw(images[++drawn]);
+      return screenCanvas;
+    };
+    return { width, height, duration, count: images.length, show, close: () => {} };
+  };
+
+  const importWallpaper = async (file, holder, onProgress) => {
+    let media = null;
+    if (file.type.startsWith('video/')) media = await openVideo(file, holder);
+    else if (file.type === 'image/gif') {
+      media = openGif(new Uint8Array(await file.arrayBuffer()));
+      if (media.count < 2) media = null; // GIF fixe
+    }
+    let made = { poster: '', animation: null };
+    if (media) {
+      try { made = await makeAnimation(media, onProgress); } finally { media.close(); }
+    } else {
+      const image = await createImageBitmap(file);
+      made.poster = shrink(image, image.width, image.height, WALLPAPER_WIDTH);
+    }
+    await GM.setValue('animation', made.animation);
+    await GM.setValue('fond', made.poster);
+    wallpaperUrl = made.poster;
+    animation = made.animation;
     source = await decodeWallpaper(wallpaperUrl);
-    await GM.setValue('fond', wallpaperUrl);
+    await updateSheet();
   };
 
   const togglePanel = () => {
@@ -561,24 +646,32 @@
     panelHost = make('div', 'all:initial;position:fixed;top:16px;right:16px;z-index:2147483647;');
     const box = make('div', 'box-sizing:border-box;width:280px;padding:16px;border-radius:16px;background:rgba(30,30,36,.82);color:#fff;font:13px/1.4 -apple-system,system-ui,sans-serif;-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);box-shadow:0 12px 40px rgba(0,0,0,.4);display:grid;gap:12px;');
     const title = make('strong', 'font-size:15px;', { textContent: 'Safari translucide' });
-    const status = make('div', 'opacity:.75;min-height:1.4em;', { textContent: wallpaperUrl ? '' : 'Choisis ton fond d’écran pour commencer.' });
+    const status = make('div', 'opacity:.75;min-height:1.4em;', { textContent: wallpaperUrl ? '' : 'Choisis une image, un GIF ou une vidéo pour commencer.' });
 
     const label = (text, input) => {
       const el = make('label', 'display:grid;gap:4px;', { textContent: text });
       el.append(input);
       return el;
     };
-    const file = make('input', 'font:12px system-ui;color:#fff;width:100%;', { type: 'file', accept: 'image/*' });
+    const preview = make('div', '');
+    const file = make('input', 'font:12px system-ui;color:#fff;width:100%;', { type: 'file', accept: 'image/*,video/*' });
     file.addEventListener('change', async () => {
       if (!file.files[0]) return;
+      const chosen = file.files[0];
+      const isVideo = chosen.type.startsWith('video/');
       status.textContent = 'Chargement…';
+      file.disabled = true;
       try {
-        await importWallpaper(file.files[0]);
+        await importWallpaper(chosen, preview, (percent) => { status.textContent = `Préparation de l’animation… ${percent} %`; });
         if (active) paintWallpaper();
+        motionLabel.style.setProperty('display', animation ? 'flex' : 'none');
         status.textContent = 'Fond enregistré pour tous les sites.';
       } catch {
-        status.textContent = 'Image illisible. Essaie un JPG ou un PNG.';
+        status.textContent = isVideo
+          ? 'Vidéo illisible ici. Réessaie depuis ta page d’accueil, ou avec un MP4.'
+          : 'Image illisible. Essaie un JPG, un PNG ou un GIF.';
       }
+      file.disabled = false;
     });
 
     const slider = (text, key, onInput) => {
@@ -599,10 +692,11 @@
     const motion = make('input', 'margin:0 8px 0 0;', { type: 'checkbox', checked: settings.animer });
     motion.addEventListener('change', () => {
       settings.animer = motion.checked;
+      updateSheet();
       if (active) paintWallpaper();
       GM.setValue('reglages', settings);
     });
-    const motionLabel = make('label', 'display:flex;align-items:center;');
+    const motionLabel = make('label', `display:${animation ? 'flex' : 'none'};align-items:center;`);
     motionLabel.append(motion, 'Animer le fond');
 
     const site = make('input', 'margin:0 8px 0 0;', { type: 'checkbox', checked: active });
@@ -623,8 +717,8 @@
     box.append(title,
       slider('Opacité', 'voile', applyOpacity),
       slider('Flou', 'flou', paintWallpaper),
-      appWallpaper ? make('div', '', { textContent: 'Fond synchronisé avec AnimatedBG ✓' }) : label('Fond d’écran', file),
-      ...(sheet ? [motionLabel] : []), siteLabel, status, close);
+      label('Fond : image, GIF ou vidéo', file), preview,
+      motionLabel, siteLabel, status, close);
     panelHost.attachShadow({ mode: 'open' }).append(box);
     root.append(panelHost);
   };
@@ -664,7 +758,6 @@
   addEventListener('beforeprint', () => buttonHost.remove());
 
   addEventListener('mousemove', (event) => {
-    if (active) measureLayout(event);
     const reach = isNear ? 200 : 120;
     const near = event.clientX < reach && innerHeight - event.clientY < reach;
     if (near !== isNear) { isNear = near; updateButton(); }
@@ -672,19 +765,21 @@
 
   // Reprend les réglages changés dans un autre onglet.
   const refresh = async () => {
-    if (document.hidden) return;
+    if (document.hidden) { updateSheet(); return; }
     storageWasSlow = false;
-    const [newSettings, newUrl, newSites] = await loadAll();
-    if (storageWasSlow) return; // valeurs par défaut : on garde celles qu'on a
+    const [newSettings, newUrl, newAnimation, newSites] = await loadAll();
+    if (storageWasSlow) { updateSheet(); return; } // valeurs par défaut : on garde celles qu'on a
     const merged = { ...DEFAULTS, ...newSettings };
     const changed = newUrl !== wallpaperUrl || JSON.stringify(merged) !== JSON.stringify(settings);
     settings = merged;
     disabledSites = newSites;
+    if (newAnimation?.src !== animation?.src) animation = newAnimation;
     if (newUrl !== wallpaperUrl) { wallpaperUrl = newUrl; source = await decodeWallpaper(newUrl); }
     const wanted = !disabledSites.includes(location.hostname);
     if (wanted && !active) start();
     else if (!wanted && active) stop();
     else if (active && changed) { paintWallpaper(); fullScan(); }
+    updateSheet();
   };
   document.addEventListener('visibilitychange', refresh);
   if (storageWasSlow) setTimeout(refresh, 3000);
@@ -705,8 +800,8 @@
   }
 
   source = await decodeWallpaper(wallpaperUrl);
-  if (appAnimation) sheet = await decodeWallpaper(appAnimation.src);
   if (!disabledSites.includes(location.hostname)) start();
+  updateSheet();
   document.addEventListener('DOMContentLoaded', () => {
     if (!active) return;
     if (document.body) themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode'] });
