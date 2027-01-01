@@ -16,7 +16,7 @@ C'est un faux effet : on voit la partie du fond d'écran cachée par la fenêtre
 
 ## Réglages
 
-Va avec la souris dans le coin en bas à gauche de la page : le bouton **◐** apparaît.
+Va avec la souris en bas à gauche de la page : le bouton **◐** apparaît. Il reste visible tant qu'aucun fond n'est choisi.
 
 - **Fond d'écran** : une image, enregistrée pour tous les sites. Elle reste sur ton Mac.
 - **Opacité** : 0 % pour voir le plus possible le fond, 100 % pour une page normale.

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.4.0
+// @version      1.5.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -15,20 +15,28 @@
 
   // Au tout début du chargement, <html> n'existe pas toujours encore.
   while (!document.documentElement) await new Promise((resolve) => setTimeout(resolve, 5));
-  const root = document.documentElement;
+  let root = document.documentElement;
   if (!(root instanceof HTMLElement)) return; // XML, SVG, etc.
 
   const DEFAULTS = { flou: 20, voile: 55, animer: true };
   const WALLPAPER_WIDTH = 1280;
   const IGNORED = new Set(['IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE', 'SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']);
 
+  // Userscripts ne répond pas toujours : sans limite de temps, rien ne s'afficherait.
+  const TOO_LATE = Symbol('trop tard');
+  let storageWasSlow = false;
   const load = async (key, fallback) => {
-    try { return (await GM.getValue(key, fallback)) ?? fallback; } catch { return fallback; }
+    const late = new Promise((resolve) => setTimeout(resolve, 1500, TOO_LATE));
+    try {
+      const value = await Promise.race([GM.getValue(key, fallback), late]);
+      if (value === TOO_LATE) storageWasSlow = true;
+      return value === TOO_LATE ? fallback : value ?? fallback;
+    } catch { return fallback; }
   };
 
-  let settings = { ...DEFAULTS, ...(await load('reglages', {})) };
-  let wallpaperUrl = await load('fond', '');
-  let disabledSites = await load('sites-off', []);
+  const loadAll = () => Promise.all([load('reglages', {}), load('fond', ''), load('sites-off', [])]);
+  let [settings, wallpaperUrl, disabledSites] = await loadAll();
+  settings = { ...DEFAULTS, ...settings };
 
   // L'app AnimatedBG fournit son fond actuel par un second script, « Fond AnimatedBG ».
   // Les deux partagent le même contexte isolé, que les sites ne peuvent pas lire.
@@ -41,11 +49,36 @@
 
   /* ---------- Couleurs ---------- */
 
+  // Les sites récents utilisent oklch(), lab(), color()… : un pixel dessiné donne l'équivalent en RVB.
+  const pixel = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const converted = new Map();
+  const convertColor = (text) => {
+    if (!converted.has(text)) {
+      if (converted.size > 500) converted.clear();
+      pixel.clearRect(0, 0, 1, 1);
+      pixel.fillStyle = 'rgba(0, 0, 0, 0)';
+      pixel.fillStyle = text;
+      pixel.fillRect(0, 0, 1, 1);
+      const [r, g, b, a] = pixel.getImageData(0, 0, 1, 1).data;
+      converted.set(text, { r, g, b, a: a / 255 });
+    }
+    return converted.get(text);
+  };
   const parseColor = (text) => {
     const m = /^rgba?\(([^)]+)\)/.exec(text);
-    if (!m) return null; // espaces de couleur rares : on ne touche pas à l'élément
+    if (!m) return convertColor(text);
     const [r, g, b, a = '1'] = m[1].split(/[\s,/]+/).filter(Boolean);
     return { r: +r, g: +g, b: +b, a: a.endsWith('%') ? parseFloat(a) / 100 : +a };
+  };
+  const COLORS = /(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^()]*\)/g;
+  // Couleur d'ensemble d'un élément : son fond uni, ou la moyenne de son dégradé.
+  const surfaceColor = (style) => {
+    if (style.backgroundImage.includes('gradient(')) {
+      const stops = (style.backgroundImage.match(COLORS) || []).map(parseColor).filter((c) => c.a > 0.9);
+      const mean = (ch) => Math.round(stops.reduce((sum, c) => sum + c[ch], 0) / stops.length);
+      if (stops.length) return { r: mean('r'), g: mean('g'), b: mean('b'), a: 1 };
+    }
+    return parseColor(style.backgroundColor);
   };
   const luminance = (c) => (0.299 * c.r + 0.587 * c.g + 0.114 * c.b) / 255;
   const isClose = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) < 12;
@@ -297,9 +330,21 @@
     const box = el.getBoundingClientRect();
     if (box.width < 160 || box.height < 32 || box.width * box.height < 20000) return;
     const style = getComputedStyle(el);
-    const color = parseColor(style.backgroundColor);
-    if (!color || color.a < 0.9) return;
     if (style.backgroundImage.includes('url(')) return;
+    const color = parseColor(style.backgroundColor);
+    if (style.backgroundImage.includes('gradient(') && box.width > innerWidth / 2 && box.height > 200 &&
+        !`${style.backgroundClip} ${style.webkitBackgroundClip}`.includes('text')) {
+      // Grand dégradé : mêmes couleurs, mais translucides.
+      const gradient = style.backgroundImage.replace(COLORS, (text) => {
+        const c = parseColor(text);
+        return rgba(c, c.a * alphaFor(c));
+      });
+      const props = { 'background-image': gradient };
+      if (color.a > 0) props['background-color'] = 'transparent';
+      override(el, props, color.a > 0.9 ? color : null);
+      return;
+    }
+    if (color.a < 0.9) return;
 
     const floating = style.position === 'fixed' || style.position === 'sticky' ||
       (style.position === 'absolute' && style.zIndex !== 'auto' && +style.zIndex > 0);
@@ -324,7 +369,7 @@
 
   const findBase = () => {
     for (const el of [document.body, root]) {
-      const c = el && parseColor(getComputedStyle(el).backgroundColor);
+      const c = el && surfaceColor(getComputedStyle(el));
       if (c && c.a > 0.5) return c;
     }
     // Pas de couleur sur <body> : on prend le premier grand conteneur de la page.
@@ -332,7 +377,7 @@
       const box = el.getBoundingClientRect();
       if (box.width < innerWidth * 0.9 || box.height < innerHeight * 0.9) continue;
       const style = getComputedStyle(el);
-      const c = parseColor(style.backgroundColor);
+      const c = surfaceColor(style);
       if (c && c.a > 0.9 && style.position !== 'fixed') return c;
     }
     veil.style.setProperty('background-color', 'Canvas'); // blanc, ou noir si le site est en mode sombre
@@ -381,7 +426,15 @@
   const contentObserver = new MutationObserver((records) => {
     if (document.body && !touched.has(document.body)) scheduleFull(0); // <body> vient d'apparaître ou a été remplacé
     if (canvas.parentNode !== root) scheduleFull(0);
-    for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) pending.add(node);
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        // Une feuille de style ajoutée en cours de route peut changer toutes les couleurs.
+        if (node.tagName === 'STYLE') scheduleFull(300);
+        else if (node.tagName === 'LINK') node.addEventListener('load', () => scheduleFull(100), { once: true });
+        else pending.add(node);
+      }
+    }
     if (pending.size && !pendingTimer) pendingTimer = setTimeout(flushPending, 80);
   });
   // Changement de thème du site (clair / sombre).
@@ -389,6 +442,7 @@
   const themeQuery = matchMedia('(prefers-color-scheme: dark)');
   const onThemeChange = () => scheduleFull();
   const onLoad = () => scheduleFull(0);
+  const onClick = () => scheduleFull(400); // menus et onglets ouverts au clic, sans nouvel élément
   const onResize = () => { followWindow(); scheduleFull(300); };
 
   const start = () => {
@@ -403,6 +457,7 @@
     themeQuery.addEventListener('change', onThemeChange);
     addEventListener('resize', onResize);
     addEventListener('load', onLoad);
+    addEventListener('click', onClick, { capture: true, passive: true });
     fullScan();
   };
 
@@ -414,6 +469,7 @@
     themeQuery.removeEventListener('change', onThemeChange);
     removeEventListener('resize', onResize);
     removeEventListener('load', onLoad);
+    removeEventListener('click', onClick, { capture: true });
     restoreAll();
     canvas.remove();
     veil.remove();
@@ -515,28 +571,52 @@
   };
 
   // Bouton des réglages : visible tant qu'aucun fond n'est choisi, puis seulement
-  // quand la souris va dans le coin en bas à gauche. Pas de raccourci clavier, donc pas de conflit.
-  const buttonHost = make('div', 'all:initial;position:fixed;left:12px;bottom:12px;z-index:2147483647;display:none;');
-  const button = make('button', 'all:initial;box-sizing:border-box;width:36px;height:36px;border-radius:50%;background:rgba(30,30,36,.82);color:#fff;font:18px/36px system-ui;text-align:center;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.35);', { textContent: '◐', title: 'Réglages de Safari translucide' });
+  // quand la souris approche du coin en bas à gauche. Pas de raccourci clavier, donc pas de conflit.
+  const buttonHost = make('div', 'all:initial;position:fixed;left:12px;bottom:12px;z-index:2147483647;');
+  buttonHost.style.setProperty('display', 'block', 'important');
+  const button = make('button', 'all:initial;box-sizing:border-box;width:36px;height:36px;border-radius:50%;background:rgba(30,30,36,.82);color:#fff;font:18px/36px system-ui;text-align:center;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.35);opacity:1;transition:opacity .15s;', { textContent: '◐', title: 'Réglages de Safari translucide' });
   button.setAttribute('aria-label', button.title);
   button.addEventListener('click', togglePanel);
   buttonHost.attachShadow({ mode: 'open' }).append(button);
 
-  const showButton = (visible) => {
-    if (visible && buttonHost.parentNode !== root) root.append(buttonHost);
-    buttonHost.style.setProperty('display', visible ? 'block' : 'none');
+  // Le bouton caché reste en place, transparent : le survoler suffit à le montrer, même si un
+  // cadre (iframe) de la page garde les mouvements de la souris pour lui.
+  let isNear = false;
+  let isHovered = false;
+  const updateButton = () => {
+    const visible = !wallpaperUrl || isNear || isHovered || panelHost;
+    button.style.setProperty('opacity', visible ? '1' : '0');
   };
+  for (const type of ['mouseenter', 'focus']) button.addEventListener(type, () => { isHovered = true; updateButton(); });
+  for (const type of ['mouseleave', 'blur']) button.addEventListener(type, () => { isHovered = false; updateButton(); });
+  // Certains sites reconstruisent toute la page et effacent le bouton : on le remet.
+  const keepButton = () => {
+    if (document.documentElement && document.documentElement !== root) {
+      const wasActive = active;
+      if (wasActive) stop();
+      root = document.documentElement;
+      if (wasActive) start();
+    }
+    if (buttonHost.parentNode !== root) root.append(buttonHost);
+    updateButton();
+  };
+  keepButton();
+  setInterval(() => { if (!document.hidden) keepButton(); }, 1000);
+  addEventListener('beforeprint', () => buttonHost.remove());
+
   addEventListener('mousemove', (event) => {
     if (active) measureLayout(event);
-    const fromBottom = innerHeight - event.clientY;
-    if (event.clientX < 60 && fromBottom < 60) showButton(true);
-    else if (wallpaperUrl && (event.clientX > 120 || fromBottom > 120)) showButton(false);
+    const reach = isNear ? 200 : 120;
+    const near = event.clientX < reach && innerHeight - event.clientY < reach;
+    if (near !== isNear) { isNear = near; updateButton(); }
   }, { capture: true, passive: true });
 
   // Reprend les réglages changés dans un autre onglet.
-  document.addEventListener('visibilitychange', async () => {
+  const refresh = async () => {
     if (document.hidden) return;
-    const [newSettings, newUrl, newSites] = await Promise.all([load('reglages', {}), load('fond', ''), load('sites-off', [])]);
+    storageWasSlow = false;
+    const [newSettings, newUrl, newSites] = await loadAll();
+    if (storageWasSlow) return; // valeurs par défaut : on garde celles qu'on a
     const merged = { ...DEFAULTS, ...newSettings };
     const changed = newUrl !== wallpaperUrl || JSON.stringify(merged) !== JSON.stringify(settings);
     settings = merged;
@@ -546,14 +626,14 @@
     if (wanted && !active) start();
     else if (!wanted && active) stop();
     else if (active && changed) { paintWallpaper(); fullScan(); }
-  });
+  };
+  document.addEventListener('visibilitychange', refresh);
+  if (storageWasSlow) setTimeout(refresh, 3000);
 
   source = await decodeWallpaper(wallpaperUrl);
   if (appAnimation) sheet = await decodeWallpaper(appAnimation.src);
   if (!disabledSites.includes(location.hostname)) start();
-  if (!wallpaperUrl) showButton(true);
   document.addEventListener('DOMContentLoaded', () => {
-    if (!wallpaperUrl) showButton(true);
     if (!active) return;
     if (document.body) themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode'] });
     fullScan();
