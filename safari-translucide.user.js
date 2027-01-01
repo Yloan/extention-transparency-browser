@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.2.0
+// @version      1.3.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -18,7 +18,7 @@
   const root = document.documentElement;
   if (!(root instanceof HTMLElement)) return; // XML, SVG, etc.
 
-  const DEFAULTS = { flou: 50, voile: 55 };
+  const DEFAULTS = { flou: 50, voile: 55, animer: true };
   const WALLPAPER_WIDTH = 480; // le fond est flouté : inutile de stocker plus grand
   const IGNORED = new Set(['IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE', 'SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']);
 
@@ -93,8 +93,8 @@
   };
 
   // Flou « boîte » répété 3 fois (proche d'un flou gaussien). ctx.filter n'est pas fiable dans Safari.
-  const blur = (w, h, radius) => {
-    const image = ctx.getImageData(0, 0, w, h);
+  const blur = (context, w, h, radius) => {
+    const image = context.getImageData(0, 0, w, h);
     let from = image.data;
     let to = new Uint8ClampedArray(from.length);
     const pass = (lines, length, step, lineStep) => {
@@ -117,7 +117,7 @@
       pass(w, h, w * 4, 4);
     }
     image.data.set(from);
-    ctx.putImageData(image, 0, 0);
+    context.putImageData(image, 0, 0);
   };
 
   const paintWallpaper = () => {
@@ -128,9 +128,56 @@
     if (source) drawCover(ctx, source, w, h);
     else drawDefault(w, h);
     const radius = Math.round(settings.flou / 7);
-    if (radius > 0) blur(w, h, radius);
+    if (radius > 0) blur(ctx, w, h, radius);
     canvas.style.setProperty('width', `${screen.width}px`);
     canvas.style.setProperty('height', `${screen.height}px`);
+    frames = [];
+    if (canAnimate() && !frameRequest) frameRequest = requestAnimationFrame(animate);
+  };
+
+  // Animation : quelques petites images du fond, floutées une seule fois puis fondues entre elles.
+  const ANIMATION_WIDTH = 160;
+  const appAnimation = globalThis.safariTranslucideAnimation || null;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  let sheet = null;
+  let frames = [];
+  let frameRequest = 0;
+  let lastDraw = 0;
+
+  const canAnimate = () => active && sheet && settings.animer && wallpaperUrl === appWallpaper && !reducedMotion.matches;
+
+  const getFrame = (index) => {
+    if (frames[index]) return frames[index];
+    const { columns, width, height } = appAnimation;
+    const frame = document.createElement('canvas');
+    frame.width = ANIMATION_WIDTH;
+    frame.height = Math.max(1, Math.round((ANIMATION_WIDTH * screen.height) / screen.width));
+    const context = frame.getContext('2d', { willReadFrequently: true });
+    const k = Math.max(frame.width / width, frame.height / height);
+    context.drawImage(sheet, (index % columns) * width, Math.floor(index / columns) * height, width, height,
+      (frame.width - width * k) / 2, (frame.height - height * k) / 2, width * k, height * k);
+    const radius = Math.round(settings.flou / 14);
+    if (radius > 0) blur(context, frame.width, frame.height, radius);
+    return (frames[index] = frame);
+  };
+
+  // requestAnimationFrame s'arrête tout seul quand l'onglet est caché.
+  const animate = (now) => {
+    frameRequest = 0;
+    if (!canAnimate()) return;
+    frameRequest = requestAnimationFrame(animate);
+    if (now - lastDraw < 48) return; // environ 20 images par seconde
+    lastDraw = now;
+    // L'heure réelle sert de repère : tous les onglets montrent le même moment.
+    const position = ((Date.now() / 1000) * appAnimation.fps) % appAnimation.count;
+    const index = Math.floor(position);
+    const current = getFrame(index);
+    if (canvas.width !== current.width) { canvas.width = current.width; canvas.height = current.height; }
+    ctx.globalAlpha = 1;
+    ctx.drawImage(current, 0, 0);
+    ctx.globalAlpha = position - index;
+    ctx.drawImage(getFrame((index + 1) % appAnimation.count), 0, 0);
+    ctx.globalAlpha = 1;
   };
 
   // Le fond reste fixe par rapport à l'écran quand on déplace la fenêtre.
@@ -382,6 +429,15 @@
       return input;
     };
 
+    const motion = make('input', 'margin:0 8px 0 0;', { type: 'checkbox', checked: settings.animer });
+    motion.addEventListener('change', () => {
+      settings.animer = motion.checked;
+      if (active) paintWallpaper();
+      GM.setValue('reglages', settings);
+    });
+    const motionLabel = make('label', 'display:flex;align-items:center;');
+    motionLabel.append(motion, 'Animer le fond');
+
     const site = make('input', 'margin:0 8px 0 0;', { type: 'checkbox', checked: active });
     site.addEventListener('change', async () => {
       const on = site.checked;
@@ -398,7 +454,8 @@
     close.addEventListener('click', togglePanel);
 
     box.append(title, appWallpaper ? make('div', '', { textContent: 'Fond synchronisé avec AnimatedBG ✓' }) : label('Fond d’écran', file), label('Flou', slider('flou', 100, paintWallpaper)),
-      label('Opacité de la page', slider('voile', 95, () => scheduleFull(60))), siteLabel, status, close);
+      label('Opacité de la page', slider('voile', 95, () => scheduleFull(60))),
+      ...(sheet ? [motionLabel] : []), siteLabel, status, close);
     panelHost.attachShadow({ mode: 'open' }).append(box);
     root.append(panelHost);
   };
@@ -437,6 +494,7 @@
   });
 
   source = await decodeWallpaper(wallpaperUrl);
+  if (appAnimation) sheet = await decodeWallpaper(appAnimation.src);
   if (!disabledSites.includes(location.hostname)) start();
   if (!wallpaperUrl) showButton(true);
   document.addEventListener('DOMContentLoaded', () => {

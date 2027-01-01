@@ -30,7 +30,7 @@ Va avec la souris dans le coin en bas à gauche de la page : le bouton **◐** a
 2. Mets aussi `safari-translucide.user.js` dans ce dossier.
 3. Clique une fois sur l'icône Userscripts dans Safari, pour qu'elle trouve les deux scripts.
 
-Ensuite, chaque page chargée prend le fond du moment, en image fixe.
+Ensuite, chaque page chargée prend le fond du moment et l'anime. La case **Animer le fond** du panneau permet de garder une image fixe.
 
 ## Limites
 
