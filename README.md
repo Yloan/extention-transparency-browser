@@ -41,4 +41,5 @@ La page de démarrage de Safari ne peut pas être modifiée. Pour avoir l'effet 
 
 - Ne marche pas sur la page de démarrage de Safari, les PDF et les pages internes.
 - Les images et les dégradés des sites restent opaques.
+- Pendant que tu déplaces la fenêtre, macOS ne donne sa position à la page qu'environ 10 fois par seconde. Le script devine le mouvement entre deux positions : le fond glisse, mais peut flotter un peu avant de se recaler.
 - Si tu changes le fond d'écran du Mac, il faut le choisir à nouveau dans le panneau (sauf avec AnimatedBG).

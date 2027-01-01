@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.7.0
+// @version      1.8.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -201,7 +201,7 @@
     frameRequest = 0;
     if (!canAnimate()) return;
     if (appPause === null) frameRequest = requestAnimationFrame(animate);
-    if (lastDraw && now - lastDraw < 48) return; // environ 20 images par seconde
+    if (lastDraw && now - lastDraw < 30) return; // 30 images par seconde, comme le bureau
     lastDraw = now;
     // L'heure du Mac sert de repère, comme dans AnimatedBG : le bureau et tous les onglets
     // montrent le même moment de la boucle.
@@ -255,18 +255,55 @@
     }
   };
 
+  // Pendant un déplacement, macOS ne donne la position de la fenêtre qu'une dizaine de fois par
+  // seconde. Entre deux positions, on prolonge le mouvement et on glisse vers la suivante, au lieu
+  // de sauter. Durées en millisecondes.
+  const LEAD = 33; // avance qui compense le retard du glissement
+  const MAX_LEAD = 133;
+  const NEWS_TIMEOUT = 165; // sans nouvelle position après ce délai, la fenêtre est arrêtée
+  const GLIDE = 42;
+  let target = null; // dernière position connue : { x, y, vx, vy, at, sizes }
+  let shown = null; // position affichée
   let lastPosition = '';
   let movedAt = 0;
-  const followWindow = () => {
-    if (layout?.sizes !== windowSizes()) layout = estimateLayout();
+
+  const readWindow = (now) => {
     const local = (pos, size, origin) => (pos >= 0 && pos < size ? pos : pos - (origin || 0));
-    const x = local(screenX, screen.width, screen.availLeft) + layout.x;
-    const y = local(screenY, screen.height, screen.availTop) + layout.y;
+    const x = local(screenX, screen.width, screen.availLeft);
+    const y = local(screenY, screen.height, screen.availTop);
+    if (target && target.x === x && target.y === y && target.sizes === layout.sizes) return;
+    const elapsed = target ? now - target.at : Infinity;
+    const moving = elapsed > 0 && elapsed < 230 && target.sizes === layout.sizes;
+    // Premier affichage ou fenêtre redimensionnée : on se place tout de suite, sans glisser.
+    const placed = target?.sizes !== layout.sizes;
+    if (placed) shown = null;
+    target = {
+      x, y, at: placed ? -Infinity : now, sizes: layout.sizes,
+      vx: moving ? (x - target.x) / elapsed : 0,
+      vy: moving ? (y - target.y) / elapsed : 0,
+    };
+    movedAt = now;
+  };
+
+  const followWindow = () => {
+    const now = performance.now();
+    if (layout?.sizes !== windowSizes()) layout = estimateLayout();
+    readWindow(now);
+    const age = now - target.at;
+    const lead = age < NEWS_TIMEOUT ? Math.min(age + LEAD, MAX_LEAD) : 0;
+    const aimX = target.x + target.vx * lead;
+    const aimY = target.y + target.vy * lead;
+    const share = shown ? 1 - Math.exp(-(now - shown.at) / GLIDE) : 1;
+    shown = {
+      x: shown ? shown.x + (aimX - shown.x) * share : aimX,
+      y: shown ? shown.y + (aimY - shown.y) * share : aimY,
+      at: now,
+    };
+    if (!lead && Math.hypot(aimX - shown.x, aimY - shown.y) < 0.5) { shown.x = aimX; shown.y = aimY; }
     const px = (v) => `${Math.round((v / layout.zoom) * 100) / 100}px`;
-    const position = [px(screen.width), px(screen.height), `translate(${px(-x)}, ${px(-y)})`];
+    const position = [px(screen.width), px(screen.height), `translate(${px(-shown.x - layout.x)}, ${px(-shown.y - layout.y)})`];
     if (position.join() === lastPosition) return;
     lastPosition = position.join();
-    movedAt = performance.now();
     canvas.style.setProperty('width', position[0]);
     canvas.style.setProperty('height', position[1]);
     canvas.style.setProperty('transform', position[2]);
@@ -276,7 +313,7 @@
   let following = false;
   const followClosely = () => {
     followWindow();
-    following = active && performance.now() - movedAt < 500;
+    following = active && performance.now() - movedAt < 600;
     if (following) requestAnimationFrame(followClosely);
   };
   setInterval(() => { if (active && !document.hidden && !following) followClosely(); }, 100);
