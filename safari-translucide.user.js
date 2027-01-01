@@ -239,7 +239,7 @@
   const measureLayout = (event) => {
     if (!event.isTrusted || (window.visualViewport?.scale ?? 1) !== 1) return;
     // Pendant un déplacement, screenX est en retard sur la souris : la mesure serait fausse.
-    if (performance.now() - movedAt < 400) return;
+    if (performance.now() - draggedAt < 400) return;
     if (layout?.sizes !== windowSizes()) layout = estimateLayout();
     const point = { x: event.screenX - screenX, y: event.screenY - screenY, clientX: event.clientX, clientY: event.clientY };
     layout.first ??= point;
@@ -274,6 +274,7 @@
   let shown = null; // position affichée
   let lastPosition = '';
   let movedAt = 0;
+  let draggedAt = -Infinity; // dernier déplacement, sans compter les redimensionnements
 
   const readWindow = (now) => {
     const local = (pos, size, origin) => (pos >= 0 && pos < size ? pos : pos - (origin || 0));
@@ -291,7 +292,7 @@
       vx: from ? ((x - from.x) / span) * TRUST : 0,
       vy: from ? ((y - from.y) / span) * TRUST : 0,
     };
-    if (!placed) known.push({ x, y, at: now });
+    if (!placed) { known.push({ x, y, at: now }); draggedAt = now; }
     movedAt = now;
   };
 
