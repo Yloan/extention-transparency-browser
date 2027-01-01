@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
-// @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : Ctrl + Option + G.
-// @version      1.0.1
+// @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
+// @version      1.1.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -395,13 +395,23 @@
     root.append(panelHost);
   };
 
-  addEventListener('keydown', (event) => {
-    if (event.ctrlKey && event.altKey && !event.metaKey && event.code === 'KeyG') {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      togglePanel();
-    }
-  }, true);
+  // Bouton des réglages : visible tant qu'aucun fond n'est choisi, puis seulement
+  // quand la souris va dans le coin en bas à gauche. Pas de raccourci clavier, donc pas de conflit.
+  const buttonHost = make('div', 'all:initial;position:fixed;left:12px;bottom:12px;z-index:2147483647;display:none;');
+  const button = make('button', 'all:initial;box-sizing:border-box;width:36px;height:36px;border-radius:50%;background:rgba(30,30,36,.82);color:#fff;font:18px/36px system-ui;text-align:center;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.35);', { textContent: '◐', title: 'Réglages de Safari translucide' });
+  button.setAttribute('aria-label', button.title);
+  button.addEventListener('click', togglePanel);
+  buttonHost.attachShadow({ mode: 'open' }).append(button);
+
+  const showButton = (visible) => {
+    if (visible && buttonHost.parentNode !== root) root.append(buttonHost);
+    buttonHost.style.setProperty('display', visible ? 'block' : 'none');
+  };
+  addEventListener('mousemove', (event) => {
+    const fromBottom = innerHeight - event.clientY;
+    if (event.clientX < 60 && fromBottom < 60) showButton(true);
+    else if (wallpaperUrl && (event.clientX > 120 || fromBottom > 120)) showButton(false);
+  }, { capture: true, passive: true });
 
   // Reprend les réglages changés dans un autre onglet.
   document.addEventListener('visibilitychange', async () => {
@@ -420,7 +430,9 @@
 
   source = await decodeWallpaper(wallpaperUrl);
   if (!disabledSites.includes(location.hostname)) start();
+  if (!wallpaperUrl) showButton(true);
   document.addEventListener('DOMContentLoaded', () => {
+    if (!wallpaperUrl) showButton(true);
     if (!active) return;
     if (document.body) themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'data-theme', 'data-color-mode', 'data-bs-theme', 'data-mode'] });
     fullScan();

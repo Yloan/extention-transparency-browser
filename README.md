@@ -12,9 +12,11 @@ C'est un faux effet : on voit le fond d'écran choisi, pas les fenêtres qui son
 2. Dans Safari > Réglages > Extensions, coche **Userscripts** et autorise-la sur tous les sites web.
 3. Clique sur l'icône Userscripts dans Safari, ouvre la page de l'extension, puis **+** > **New JS**.
 4. Remplace le contenu par celui de [`safari-translucide.user.js`](safari-translucide.user.js) et enregistre avec Cmd + S.
-5. Recharge un site, puis appuie sur **Ctrl + Option + G** pour choisir ton fond d'écran.
+5. Recharge un site, puis clique sur le bouton rond **◐** en bas à gauche pour choisir ton fond d'écran.
 
-## Réglages (Ctrl + Option + G)
+## Réglages
+
+Va avec la souris dans le coin en bas à gauche de la page : le bouton **◐** apparaît.
 
 - **Fond d'écran** : une image, enregistrée pour tous les sites. Elle reste sur ton Mac.
 - **Flou** et **Opacité de la page**
