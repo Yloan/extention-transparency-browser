@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.6.0
+// @version      1.7.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -164,12 +164,15 @@
     if (radius > 0) blur(ctx, w, h, radius);
     followWindow();
     frames = [];
+    lastDraw = 0;
     if (canAnimate() && !frameRequest) frameRequest = requestAnimationFrame(animate);
   };
 
   // Animation : quelques petites images du fond, floutées une seule fois puis fondues entre elles.
   const ANIMATION_WIDTH = 160;
   const appAnimation = globalThis.safariTranslucideAnimation || null;
+  // Moment où le fond du bureau s'est arrêté (pause, batterie), ou null s'il bouge.
+  const appPause = globalThis.safariTranslucidePause ?? null;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let sheet = null;
   let frames = [];
@@ -197,18 +200,21 @@
   const animate = (now) => {
     frameRequest = 0;
     if (!canAnimate()) return;
-    frameRequest = requestAnimationFrame(animate);
-    if (now - lastDraw < 48) return; // environ 20 images par seconde
+    if (appPause === null) frameRequest = requestAnimationFrame(animate);
+    if (lastDraw && now - lastDraw < 48) return; // environ 20 images par seconde
     lastDraw = now;
-    // L'heure réelle sert de repère : tous les onglets montrent le même moment.
-    const position = ((Date.now() / 1000) * appAnimation.fps) % appAnimation.count;
-    const index = Math.floor(position);
+    // L'heure du Mac sert de repère, comme dans AnimatedBG : le bureau et tous les onglets
+    // montrent le même moment de la boucle.
+    const { count } = appAnimation;
+    const duration = appAnimation.duration ?? count / appAnimation.fps;
+    const position = (((appPause ?? Date.now() / 1000) % duration) / duration) * count;
+    const index = Math.min(Math.floor(position), count - 1);
     const current = getFrame(index);
     if (canvas.width !== current.width) { canvas.width = current.width; canvas.height = current.height; }
     ctx.globalAlpha = 1;
     ctx.drawImage(current, 0, 0);
     ctx.globalAlpha = position - index;
-    ctx.drawImage(getFrame((index + 1) % appAnimation.count), 0, 0);
+    ctx.drawImage(getFrame((index + 1) % count), 0, 0);
     ctx.globalAlpha = 1;
   };
 
