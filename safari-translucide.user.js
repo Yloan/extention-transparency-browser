@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
-// @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : Ctrl + Option + T.
-// @version      1.0.0
+// @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : Ctrl + Option + G.
+// @version      1.0.1
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -396,7 +396,7 @@
   };
 
   addEventListener('keydown', (event) => {
-    if (event.ctrlKey && event.altKey && !event.metaKey && event.code === 'KeyT') {
+    if (event.ctrlKey && event.altKey && !event.metaKey && event.code === 'KeyG') {
       event.preventDefault();
       event.stopImmediatePropagation();
       togglePanel();
