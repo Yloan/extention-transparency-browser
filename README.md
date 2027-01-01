@@ -33,6 +33,10 @@ Va avec la souris en bas à gauche de la page : le bouton **◐** apparaît. Il 
 
 Ensuite, chaque page chargée prend le fond du moment et l'anime. La case **Animer le fond** du panneau permet de garder une image fixe.
 
+## Page d'accueil
+
+La page de démarrage de Safari ne peut pas être modifiée. Pour avoir l'effet dans les nouveaux onglets, utilise [cette page d'accueil](https://yloan.github.io/extention-transparency-browser/) (branche `gh-pages`) : Safari > Settings > General, mets son adresse dans **Homepage**, puis choisis **Homepage** pour les nouvelles fenêtres et les nouveaux onglets.
+
 ## Limites
 
 - Ne marche pas sur la page de démarrage de Safari, les PDF et les pages internes.

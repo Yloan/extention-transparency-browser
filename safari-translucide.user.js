@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.5.0
+// @version      1.6.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -629,6 +629,21 @@
   };
   document.addEventListener('visibilitychange', refresh);
   if (storageWasSlow) setTimeout(refresh, 3000);
+
+  // Safari peut effacer les données d'un site après 7 jours sans clic dessus : on garde une copie
+  // des favoris de notre page d'accueil.
+  if (location.href.startsWith('https://yloan.github.io/extention-transparency-browser/')) {
+    const save = () => GM.setValue('favoris', localStorage.getItem('favoris'));
+    addEventListener('favoris-modifies', save);
+    if (localStorage.getItem('favoris')) save();
+    else {
+      load('favoris', null).then((saved) => {
+        if (!saved || localStorage.getItem('favoris')) return;
+        localStorage.setItem('favoris', saved);
+        dispatchEvent(new Event('favoris-restaures'));
+      });
+    }
+  }
 
   source = await decodeWallpaper(wallpaperUrl);
   if (appAnimation) sheet = await decodeWallpaper(appAnimation.src);
