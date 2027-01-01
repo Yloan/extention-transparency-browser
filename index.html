@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Accueil</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23fff'/%3E%3Cpath d='M16 5a11 11 0 0 0 0 22z' fill='%231c1c1e'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100vh; background: #1c1c1e; color: #fff; font: 15px/1.4 -apple-system, system-ui, sans-serif; display: grid; place-items: start center; padding: 22vh 24px 60px; }
+  main { width: min(820px, 100%); display: grid; gap: 40px; }
+  input { font: inherit; color: #fff; background: rgba(255, 255, 255, .12); border: 1px solid rgba(255, 255, 255, .14); border-radius: 12px; padding: 10px 14px; min-width: 0; }
+  input::placeholder { color: rgba(255, 255, 255, .6); }
+  input:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #6aa8ff; outline-offset: 2px; }
+  #recherche input { width: 100%; font-size: 17px; padding: 14px 20px; border-radius: 999px; }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; }
+  button { font: inherit; color: #fff; background: rgba(255, 255, 255, .16); border: 0; border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+  button:hover { background: rgba(255, 255, 255, .28); }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 20px 12px; }
+  li { position: relative; }
+  li a { display: grid; justify-items: center; gap: 8px; color: #fff; text-decoration: none; font-size: 12px; text-align: center; }
+  li a span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .icone { width: 64px; height: 64px; border-radius: 16px; overflow: hidden; display: grid; place-items: center; background: rgba(255, 255, 255, .16); font-size: 28px; transition: transform .15s; }
+  a:hover .icone { transform: scale(1.06); }
+  .icone img { width: 100%; height: 100%; object-fit: cover; }
+  .icone img.petite { width: 32px; height: 32px; }
+  li button { position: absolute; top: -8px; left: calc(50% - 42px); width: 24px; height: 24px; padding: 0; line-height: 24px; background: #d33; }
+  #ajout { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+  #ajout input { flex: 1 1 200px; }
+  @media (prefers-reduced-motion: reduce) { .icone { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <form id="recherche"><input name="q" type="text" placeholder="Rechercher ou saisir une adresse" aria-label="Rechercher ou saisir une adresse" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus></form>
+  <section>
+    <header><h1>Favoris</h1><button id="modifier" type="button" aria-pressed="false">Modifier</button></header>
+    <ul id="favoris"></ul>
+    <form id="ajout" hidden>
+      <input name="adresse" type="text" placeholder="Adresse, par exemple linkedin.com" aria-label="Adresse" autocapitalize="off" spellcheck="false" required>
+      <input name="nom" type="text" placeholder="Nom (facultatif)" aria-label="Nom">
+      <button>Ajouter</button>
+    </form>
+  </section>
+</main>
+<script>
+  // Les favoris restent dans ce navigateur : rien n'est envoyé ni écrit dans le code public.
+  const DEFAUT = [{ nom: 'Apple', url: 'https://www.apple.com/' }, { nom: 'iCloud', url: 'https://www.icloud.com/' }];
+  const $ = (id) => document.getElementById(id);
+  let edition = false;
+
+  const versAdresse = (texte) => {
+    texte = texte.trim();
+    if (!texte || /\s/.test(texte)) return null;
+    const complete = /^https?:\/\//i.test(texte) ? texte : `https://${texte}`;
+    try {
+      const url = new URL(complete);
+      return /^https?:$/.test(url.protocol) && (url.hostname.includes('.') || url.hostname === 'localhost') ? url.href : null;
+    } catch { return null; }
+  };
+  const lire = () => {
+    try {
+      const liste = JSON.parse(localStorage.getItem('favoris'));
+      if (Array.isArray(liste)) return liste.filter((f) => f && typeof f.nom === 'string' && versAdresse(String(f.url)));
+    } catch {}
+    return DEFAUT;
+  };
+  const enregistrer = (liste) => {
+    localStorage.setItem('favoris', JSON.stringify(liste));
+    dispatchEvent(new Event('favoris-modifies'));
+    afficher();
+  };
+
+  const icone = (favori) => {
+    const cadre = document.createElement('span');
+    cadre.className = 'icone';
+    const origine = new URL(favori.url).origin;
+    const essais = [`${origine}/apple-touch-icon.png`, `${origine}/favicon.ico`];
+    const image = new Image();
+    image.alt = '';
+    image.referrerPolicy = 'no-referrer';
+    const suivant = () => {
+      if (essais.length) image.src = essais.shift();
+      else cadre.textContent = (favori.nom[0] || '?').toUpperCase();
+    };
+    image.onload = () => image.classList.toggle('petite', image.naturalWidth < 64);
+    image.onerror = suivant;
+    cadre.append(image);
+    suivant();
+    return cadre;
+  };
+
+  const afficher = () => {
+    $('favoris').replaceChildren(...lire().map((favori, index) => {
+      const li = document.createElement('li');
+      const a = document.createElement('a');
+      a.href = favori.url;
+      const nom = document.createElement('span');
+      nom.textContent = favori.nom;
+      a.append(icone(favori), nom);
+      li.append(a);
+      if (edition) {
+        const retirer = document.createElement('button');
+        retirer.type = 'button';
+        retirer.textContent = '×';
+        retirer.setAttribute('aria-label', `Retirer ${favori.nom}`);
+        retirer.onclick = () => enregistrer(lire().filter((_, i) => i !== index));
+        li.append(retirer);
+      }
+      return li;
+    }));
+  };
+
+  $('modifier').onclick = () => {
+    edition = !edition;
+    $('modifier').textContent = edition ? 'Terminé' : 'Modifier';
+    $('modifier').setAttribute('aria-pressed', edition);
+    $('ajout').hidden = !edition;
+    afficher();
+    if (edition) $('ajout').adresse.focus();
+  };
+  $('ajout').onsubmit = (event) => {
+    event.preventDefault();
+    const { adresse, nom } = event.target;
+    const url = versAdresse(adresse.value);
+    adresse.setCustomValidity(url ? '' : 'Adresse non valide');
+    if (!url) { adresse.reportValidity(); return; }
+    const site = new URL(url).hostname.replace(/^www\./, '').split('.')[0];
+    enregistrer([...lire(), { nom: nom.value.trim() || site[0].toUpperCase() + site.slice(1), url }]);
+    event.target.reset();
+    adresse.focus();
+  };
+  $('ajout').adresse.oninput = (event) => event.target.setCustomValidity('');
+  $('recherche').onsubmit = (event) => {
+    event.preventDefault();
+    const texte = event.target.q.value.trim();
+    if (!texte) return;
+    location.href = versAdresse(texte) || `https://www.google.com/search?q=${encodeURIComponent(texte)}`;
+  };
+
+  addEventListener('storage', afficher); // modifiés dans un autre onglet
+  addEventListener('favoris-restaures', afficher); // remis par le script Safari translucide
+  afficher();
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body>
+</html>
