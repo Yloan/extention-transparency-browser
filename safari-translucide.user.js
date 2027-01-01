@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.1.0
+// @version      1.2.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -29,6 +29,14 @@
   let settings = { ...DEFAULTS, ...(await load('reglages', {})) };
   let wallpaperUrl = await load('fond', '');
   let disabledSites = await load('sites-off', []);
+
+  // L'app AnimatedBG fournit son fond actuel par un second script, « Fond AnimatedBG ».
+  // Les deux partagent le même contexte isolé, que les sites ne peuvent pas lire.
+  const appWallpaper = globalThis.safariTranslucideFond || '';
+  if (appWallpaper && appWallpaper !== wallpaperUrl) {
+    wallpaperUrl = appWallpaper;
+    GM.setValue('fond', appWallpaper); // les onglets déjà ouverts le reprennent quand on y revient
+  }
   let active = false;
 
   /* ---------- Couleurs ---------- */
@@ -389,7 +397,7 @@
     const close = make('button', 'font:600 13px system-ui;padding:8px;border:0;border-radius:8px;background:rgba(255,255,255,.18);color:#fff;cursor:pointer;', { textContent: 'Fermer' });
     close.addEventListener('click', togglePanel);
 
-    box.append(title, label('Fond d’écran', file), label('Flou', slider('flou', 100, paintWallpaper)),
+    box.append(title, appWallpaper ? make('div', '', { textContent: 'Fond synchronisé avec AnimatedBG ✓' }) : label('Fond d’écran', file), label('Flou', slider('flou', 100, paintWallpaper)),
       label('Opacité de la page', slider('voile', 95, () => scheduleFull(60))), siteLabel, status, close);
     panelHost.attachShadow({ mode: 'open' }).append(box);
     root.append(panelHost);

@@ -22,8 +22,18 @@ Va avec la souris dans le coin en bas à gauche de la page : le bouton **◐** a
 - **Flou** et **Opacité de la page**
 - **Activer sur ce site** : à décocher si un site s'affiche mal.
 
+## Synchroniser avec AnimatedBG
+
+[AnimatedBG](https://github.com/Yloan/AnimatedBG-macOS) enregistre son fond actuel dans `~/Documents/backgrounds`. Pour que Safari le suive :
+
+1. Ouvre l'app **Userscripts** et change son dossier pour `Documents/backgrounds`.
+2. Mets aussi `safari-translucide.user.js` dans ce dossier.
+3. Clique une fois sur l'icône Userscripts dans Safari, pour qu'elle trouve les deux scripts.
+
+Ensuite, chaque page chargée prend le fond du moment, en image fixe.
+
 ## Limites
 
 - Ne marche pas sur la page de démarrage de Safari, les PDF et les pages internes.
 - Les images et les dégradés des sites restent opaques.
-- Si tu changes le fond d'écran du Mac, il faut le choisir à nouveau dans le panneau.
+- Si tu changes le fond d'écran du Mac, il faut le choisir à nouveau dans le panneau (sauf avec AnimatedBG).
