@@ -4,7 +4,7 @@ Affiche ton fond d'écran flouté derrière les sites web dans Safari. Gratuit, 
 
 ![Exemple](apercu/exemple.png)
 
-C'est un faux effet : on voit le fond d'écran choisi, pas les fenêtres qui sont derrière Safari. La barre d'outils de Safari ne change pas.
+C'est un faux effet : on voit la partie du fond d'écran cachée par la fenêtre, comme si Safari était transparent, pas les fenêtres qui sont derrière Safari. La barre d'outils de Safari ne change pas.
 
 ## Installation (macOS 12 ou plus)
 
@@ -19,7 +19,8 @@ C'est un faux effet : on voit le fond d'écran choisi, pas les fenêtres qui son
 Va avec la souris dans le coin en bas à gauche de la page : le bouton **◐** apparaît.
 
 - **Fond d'écran** : une image, enregistrée pour tous les sites. Elle reste sur ton Mac.
-- **Flou** et **Opacité de la page**
+- **Opacité** : 0 % pour voir le plus possible le fond, 100 % pour une page normale.
+- **Flou** : 0 % pour un fond net.
 - **Activer sur ce site** : à décocher si un site s'affiche mal.
 
 ## Synchroniser avec AnimatedBG

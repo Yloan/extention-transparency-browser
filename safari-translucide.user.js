@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.3.0
+// @version      1.4.0
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -18,8 +18,8 @@
   const root = document.documentElement;
   if (!(root instanceof HTMLElement)) return; // XML, SVG, etc.
 
-  const DEFAULTS = { flou: 50, voile: 55, animer: true };
-  const WALLPAPER_WIDTH = 480; // le fond est flouté : inutile de stocker plus grand
+  const DEFAULTS = { flou: 20, voile: 55, animer: true };
+  const WALLPAPER_WIDTH = 1280;
   const IGNORED = new Set(['IMG', 'VIDEO', 'CANVAS', 'IFRAME', 'OBJECT', 'EMBED', 'PICTURE', 'SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']);
 
   const load = async (key, fallback) => {
@@ -121,16 +121,15 @@
   };
 
   const paintWallpaper = () => {
-    const w = 320;
+    const w = settings.flou < 15 ? 960 : 320; // flouté, un petit format suffit
     const h = Math.max(1, Math.round((w * screen.height) / screen.width));
     canvas.width = w;
     canvas.height = h;
     if (source) drawCover(ctx, source, w, h);
     else drawDefault(w, h);
-    const radius = Math.round(settings.flou / 7);
+    const radius = Math.round((settings.flou / 7) * (w / 320));
     if (radius > 0) blur(ctx, w, h, radius);
-    canvas.style.setProperty('width', `${screen.width}px`);
-    canvas.style.setProperty('height', `${screen.height}px`);
+    followWindow();
     frames = [];
     if (canAnimate() && !frameRequest) frameRequest = requestAnimationFrame(animate);
   };
@@ -180,22 +179,68 @@
     ctx.globalAlpha = 1;
   };
 
-  // Le fond reste fixe par rapport à l'écran quand on déplace la fenêtre.
-  let lastPosition = '';
-  const followWindow = () => {
-    const local = (pos, size, origin) => (pos >= 0 && pos < size ? pos : pos - (origin || 0));
-    const chrome = Math.max(0, window.outerHeight - window.innerHeight);
-    const x = local(window.screenX, screen.width, screen.availLeft);
-    const y = local(window.screenY, screen.height, screen.availTop) + chrome;
-    // Ne jamais laisser un bord de la page sans fond.
-    const clamp = (v, max) => Math.min(Math.max(v, 0), Math.max(0, max));
-    const position = `translate(${-clamp(x, screen.width - window.innerWidth)}px, ${-clamp(y, screen.height - window.innerHeight)}px)`;
-    if (position !== lastPosition) {
-      lastPosition = position;
-      canvas.style.setProperty('transform', position);
+  // Le canvas a la taille de l'écran et se décale à l'inverse de la fenêtre : on voit donc
+  // exactement la partie du fond d'écran cachée par la page.
+  const ZOOMS = [0.5, 0.75, 0.85, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.5, 3]; // zooms de Safari
+  const snapZoom = (value, fallback) => ZOOMS.find((z) => Math.abs(value / z - 1) < 0.02) ?? fallback;
+  const windowSizes = () => [outerWidth, outerHeight, innerWidth, innerHeight].join();
+
+  // Place de la page dans la fenêtre : { zoom, x, y }. D'abord estimée d'après les tailles, puis
+  // mesurée avec la souris, seule façon de connaître la barre latérale et la barre d'outils.
+  let layout = null;
+  const estimateLayout = () => {
+    const zoom = snapZoom(outerWidth / innerWidth, 1);
+    const gap = outerWidth - innerWidth * zoom;
+    return {
+      sizes: windowSizes(), zoom, first: null,
+      x: gap > 40 ? gap : 0, // barre latérale, à gauche
+      y: Math.max(0, outerHeight - innerHeight * zoom),
+    };
+  };
+  const measureLayout = (event) => {
+    if (!event.isTrusted || (window.visualViewport?.scale ?? 1) !== 1) return;
+    if (layout?.sizes !== windowSizes()) layout = estimateLayout();
+    const point = { x: event.screenX - screenX, y: event.screenY - screenY, clientX: event.clientX, clientY: event.clientY };
+    layout.first ??= point;
+    const distance = point.clientX - layout.first.clientX;
+    if (Math.abs(distance) > 200) {
+      const measured = (point.x - layout.first.x) / distance;
+      if (measured > 0.3 && measured < 4) layout.zoom = snapZoom(measured, measured);
+    }
+    const x = point.x - point.clientX * layout.zoom;
+    const y = point.y - point.clientY * layout.zoom;
+    if (Math.abs(x - layout.x) > 1.5 || Math.abs(y - layout.y) > 1.5) {
+      layout.x = x;
+      layout.y = y;
+      followWindow();
     }
   };
-  setInterval(() => { if (active && !document.hidden) followWindow(); }, 100);
+
+  let lastPosition = '';
+  let movedAt = 0;
+  const followWindow = () => {
+    if (layout?.sizes !== windowSizes()) layout = estimateLayout();
+    const local = (pos, size, origin) => (pos >= 0 && pos < size ? pos : pos - (origin || 0));
+    const x = local(screenX, screen.width, screen.availLeft) + layout.x;
+    const y = local(screenY, screen.height, screen.availTop) + layout.y;
+    const px = (v) => `${Math.round((v / layout.zoom) * 100) / 100}px`;
+    const position = [px(screen.width), px(screen.height), `translate(${px(-x)}, ${px(-y)})`];
+    if (position.join() === lastPosition) return;
+    lastPosition = position.join();
+    movedAt = performance.now();
+    canvas.style.setProperty('width', position[0]);
+    canvas.style.setProperty('height', position[1]);
+    canvas.style.setProperty('transform', position[2]);
+  };
+  // Aucun événement ne signale un déplacement : on vérifie 10 fois par seconde, et à chaque
+  // image tant que la fenêtre bouge.
+  let following = false;
+  const followClosely = () => {
+    followWindow();
+    following = active && performance.now() - movedAt < 500;
+    if (following) requestAnimationFrame(followClosely);
+  };
+  setInterval(() => { if (active && !document.hidden && !following) followClosely(); }, 100);
 
   /* ---------- Rendre la page translucide ---------- */
 
@@ -260,7 +305,7 @@
       (style.position === 'absolute' && style.zIndex !== 'auto' && +style.zIndex > 0);
     if (floating) {
       // Menus, barres, fenêtres : du contenu passe dessous, donc effet verre dépoli.
-      const props = { 'background-color': rgba(color, Math.max(0.8, alphaFor(color))) };
+      const props = { 'background-color': rgba(color, Math.max((1 + settings.voile / 100) / 2, alphaFor(color))) };
       // backdrop-filter déplacerait les enfants en position fixe : on l'évite dans ce cas.
       let hasFixedChild = false;
       for (const child of el.getElementsByTagName('*')) {
@@ -421,12 +466,19 @@
       }
     });
 
-    const slider = (key, max, onInput) => {
-      const input = make('input', 'width:100%;margin:0;', { type: 'range', min: 0, max });
+    const slider = (text, key, onInput) => {
+      const value = make('span', 'float:right;opacity:.75;', { textContent: `${settings[key]} %` });
+      const input = make('input', 'width:100%;margin:0;', { type: 'range', min: 0, max: 100 });
       input.value = settings[key];
-      input.addEventListener('input', () => { settings[key] = +input.value; if (active) onInput(); });
+      input.addEventListener('input', () => { settings[key] = +input.value; value.textContent = `${input.value} %`; if (active) onInput(); });
       input.addEventListener('change', () => GM.setValue('reglages', settings));
-      return input;
+      const el = make('label', 'display:block;', { textContent: text });
+      el.append(value, input);
+      return el;
+    };
+    const applyOpacity = () => {
+      veil.style.setProperty('background-color', rgba(base, settings.voile / 100)); // visible tout de suite
+      scheduleFull(60);
     };
 
     const motion = make('input', 'margin:0 8px 0 0;', { type: 'checkbox', checked: settings.animer });
@@ -453,8 +505,10 @@
     const close = make('button', 'font:600 13px system-ui;padding:8px;border:0;border-radius:8px;background:rgba(255,255,255,.18);color:#fff;cursor:pointer;', { textContent: 'Fermer' });
     close.addEventListener('click', togglePanel);
 
-    box.append(title, appWallpaper ? make('div', '', { textContent: 'Fond synchronisé avec AnimatedBG ✓' }) : label('Fond d’écran', file), label('Flou', slider('flou', 100, paintWallpaper)),
-      label('Opacité de la page', slider('voile', 95, () => scheduleFull(60))),
+    box.append(title,
+      slider('Opacité', 'voile', applyOpacity),
+      slider('Flou', 'flou', paintWallpaper),
+      appWallpaper ? make('div', '', { textContent: 'Fond synchronisé avec AnimatedBG ✓' }) : label('Fond d’écran', file),
       ...(sheet ? [motionLabel] : []), siteLabel, status, close);
     panelHost.attachShadow({ mode: 'open' }).append(box);
     root.append(panelHost);
@@ -473,6 +527,7 @@
     buttonHost.style.setProperty('display', visible ? 'block' : 'none');
   };
   addEventListener('mousemove', (event) => {
+    if (active) measureLayout(event);
     const fromBottom = innerHeight - event.clientY;
     if (event.clientX < 60 && fromBottom < 60) showButton(true);
     else if (wallpaperUrl && (event.clientX > 120 || fromBottom > 120)) showButton(false);
