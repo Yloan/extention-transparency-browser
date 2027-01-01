@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Safari translucide
 // @description  Affiche ton fond d'écran flouté derrière les sites web. Réglages : bouton en bas à gauche de la page.
-// @version      1.8.0
+// @version      1.8.1
 // @match        *://*/*
 // @run-at       document-start
 // @inject-into  content
@@ -238,6 +238,8 @@
   };
   const measureLayout = (event) => {
     if (!event.isTrusted || (window.visualViewport?.scale ?? 1) !== 1) return;
+    // Pendant un déplacement, screenX est en retard sur la souris : la mesure serait fausse.
+    if (performance.now() - movedAt < 400) return;
     if (layout?.sizes !== windowSizes()) layout = estimateLayout();
     const point = { x: event.screenX - screenX, y: event.screenY - screenY, clientX: event.clientX, clientY: event.clientY };
     layout.first ??= point;
@@ -262,6 +264,12 @@
   const MAX_LEAD = 133;
   const NEWS_TIMEOUT = 165; // sans nouvelle position après ce délai, la fenêtre est arrêtée
   const GLIDE = 42;
+  // Safari livre parfois une vieille position puis la bonne quelques millisecondes après. La vitesse
+  // se calcule donc sur au moins 80 ms, sinon ce rattrapage passerait pour un mouvement très rapide.
+  const MIN_SPAN = 80;
+  const MAX_SPAN = 270;
+  const TRUST = 0.7; // part du mouvement prévu que l'on suit
+  let known = []; // positions reçues récemment : { x, y, at }
   let target = null; // dernière position connue : { x, y, vx, vy, at, sizes }
   let shown = null; // position affichée
   let lastPosition = '';
@@ -272,16 +280,18 @@
     const x = local(screenX, screen.width, screen.availLeft);
     const y = local(screenY, screen.height, screen.availTop);
     if (target && target.x === x && target.y === y && target.sizes === layout.sizes) return;
-    const elapsed = target ? now - target.at : Infinity;
-    const moving = elapsed > 0 && elapsed < 230 && target.sizes === layout.sizes;
     // Premier affichage ou fenêtre redimensionnée : on se place tout de suite, sans glisser.
     const placed = target?.sizes !== layout.sizes;
-    if (placed) shown = null;
+    if (placed) { shown = null; known = []; }
+    known = known.filter((p) => now - p.at < MAX_SPAN);
+    const from = known.findLast((p) => now - p.at >= MIN_SPAN) ?? known[0];
+    const span = from ? Math.max(now - from.at, MIN_SPAN) : 1;
     target = {
       x, y, at: placed ? -Infinity : now, sizes: layout.sizes,
-      vx: moving ? (x - target.x) / elapsed : 0,
-      vy: moving ? (y - target.y) / elapsed : 0,
+      vx: from ? ((x - from.x) / span) * TRUST : 0,
+      vy: from ? ((y - from.y) / span) * TRUST : 0,
     };
+    if (!placed) known.push({ x, y, at: now });
     movedAt = now;
   };
 
@@ -291,8 +301,13 @@
     readWindow(now);
     const age = now - target.at;
     const lead = age < NEWS_TIMEOUT ? Math.min(age + LEAD, MAX_LEAD) : 0;
-    const aimX = target.x + target.vx * lead;
-    const aimY = target.y + target.vy * lead;
+    // Le fond s'arrête aux bords de l'écran : au-delà il n'y a plus d'image, on verrait du vide.
+    const keep = (aim, real, inset, page, size) => {
+      const most = size - page * layout.zoom - inset;
+      return Math.min(Math.max(aim, Math.min(-inset, real)), Math.max(most, real));
+    };
+    const aimX = keep(target.x + target.vx * lead, target.x, layout.x, innerWidth, screen.width);
+    const aimY = keep(target.y + target.vy * lead, target.y, layout.y, innerHeight, screen.height);
     const share = shown ? 1 - Math.exp(-(now - shown.at) / GLIDE) : 1;
     shown = {
       x: shown ? shown.x + (aimX - shown.x) * share : aimX,
