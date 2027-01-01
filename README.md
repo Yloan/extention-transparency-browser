@@ -1,1 +1,27 @@
 # extention-transparency-browser
+
+Affiche ton fond d'écran flouté derrière les sites web dans Safari. Gratuit, sans compte développeur Apple et sans toucher à SIP.
+
+![Exemple](apercu/exemple.png)
+
+C'est un faux effet : on voit le fond d'écran choisi, pas les fenêtres qui sont derrière Safari. La barre d'outils de Safari ne change pas.
+
+## Installation (macOS 12 ou plus)
+
+1. Installe [Userscripts](https://apps.apple.com/app/userscripts/id1463298887) (gratuit) et ouvre l'app une fois.
+2. Dans Safari > Réglages > Extensions, coche **Userscripts** et autorise-la sur tous les sites web.
+3. Clique sur l'icône Userscripts dans Safari, ouvre la page de l'extension, puis **+** > **New JS**.
+4. Remplace le contenu par celui de [`safari-translucide.user.js`](safari-translucide.user.js) et enregistre avec Cmd + S.
+5. Recharge un site, puis appuie sur **Ctrl + Option + T** pour choisir ton fond d'écran.
+
+## Réglages (Ctrl + Option + T)
+
+- **Fond d'écran** : une image, enregistrée pour tous les sites. Elle reste sur ton Mac.
+- **Flou** et **Opacité de la page**
+- **Activer sur ce site** : à décocher si un site s'affiche mal.
+
+## Limites
+
+- Ne marche pas sur la page de démarrage de Safari, les PDF et les pages internes.
+- Les images et les dégradés des sites restent opaques.
+- Si tu changes le fond d'écran du Mac, il faut le choisir à nouveau dans le panneau.
